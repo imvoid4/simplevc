@@ -5,6 +5,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use wtransport::{Endpoint, Identity, ServerConfig};
 
+use opus::{Channels, Decoder};
+
 type Wire = i16;
 type Queue = Arc<Mutex<VecDeque<Wire>>>;
 
@@ -73,15 +75,14 @@ async fn main() -> anyhow::Result<()> {
     let conn = server.accept().await.await?.accept().await?;
     println!("connected");
 
+    let mut dec = Decoder::new(48000, Channels::Mono)?;
+    let mut pcm = [0i16; 5760]; // largest possible frame
+
     loop {
         let dgram = conn.receive_datagram().await?;
+        let n = dec.decode(&dgram.payload(), &mut pcm, false)?;
         let mut q = queue.lock().unwrap();
-        q.extend(
-            dgram
-                .payload()
-                .chunks_exact(size_of::<Wire>())
-                .map(|b| Wire::from_le_bytes(b.try_into().unwrap())),
-        );
+        q.extend(&pcm[..n]);
         let excess = q.len().saturating_sub(MAX_QUEUE);
         q.drain(..excess);
     }

@@ -1,6 +1,7 @@
 mod mic;
 
 use mic::Recorder;
+use opus::{Application, Channels, Encoder};
 use wtransport::{ClientConfig, Endpoint};
 
 #[tokio::main]
@@ -18,10 +19,16 @@ async fn main() -> Result<(), anyhow::Error> {
     let (frame_tx, frame_rx) = std::sync::mpsc::channel();
     let recorder = Recorder::start(frame_tx);
 
+    let mut enc = Encoder::new(48000, Channels::Mono, Application::Voip)?;
+    let mut pending: Vec<i16> = Vec::new();
+    let mut out = [0u8; 1000];
+
     for frame in frame_rx.iter() {
-        for chunk in frame.chunks(480) {
-            let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
-            conn.send_datagram(bytes)?;
+        pending.extend(frame);
+        while pending.len() >= 960 {
+            let n = enc.encode(&pending[..960], &mut out)?;
+            conn.send_datagram(&out[..n])?;
+            pending.drain(..960);
         }
     }
 
