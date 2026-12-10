@@ -13,7 +13,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start(frame_tx: Sender<Vec<f32>>) -> Self {
+    pub fn start(frame_tx: Sender<Vec<i16>>) -> Self {
         let (stop_tx, stop_rx) = mpsc::channel();
         let thread = thread::spawn(move || record(frame_tx, stop_rx));
         Self { stop_tx, thread }
@@ -27,7 +27,7 @@ impl Recorder {
     }
 }
 
-fn record(frame_tx: Sender<Vec<f32>>, stop_rx: Receiver<()>) -> anyhow::Result<()> {
+fn record(frame_tx: Sender<Vec<i16>>, stop_rx: Receiver<()>) -> anyhow::Result<()> {
     // create an input device
     let device = cpal::default_host()
         .default_input_device()
@@ -53,7 +53,7 @@ fn record(frame_tx: Sender<Vec<f32>>, stop_rx: Receiver<()>) -> anyhow::Result<(
     stream.play()?;
 
     const FRAME: usize = 960; // 20 ms at 48 kHz, mono
-    let mut pending: Vec<f32> = Vec::new();
+    let mut pending: Vec<i16> = Vec::new();
 
     while matches!(stop_rx.try_recv(), Err(TryRecvError::Empty)) {
         // recieve samples from rx
@@ -63,15 +63,14 @@ fn record(frame_tx: Sender<Vec<f32>>, stop_rx: Receiver<()>) -> anyhow::Result<(
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("audio stream closed"),
         };
 
-        pending.extend(
-            samples
-                .chunks_exact(channels)
-                .map(|f| f.iter().sum::<f32>() / channels as f32),
-        );
+        pending.extend(samples.chunks_exact(channels).map(|frame| {
+            let sum: i32 = frame.iter().map(|&s| i32::from(s)).sum();
+            (sum / frame.len() as i32) as i16
+        }));
 
         while pending.len() >= FRAME {
             // get pending frames and send it
-            let frame: Vec<f32> = pending.drain(..FRAME).collect();
+            let frame: Vec<i16> = pending.drain(..FRAME).collect();
             if frame_tx.send(frame).is_err() {
                 return Ok(()); // nobody is listening any more
             }
@@ -84,17 +83,17 @@ fn record(frame_tx: Sender<Vec<f32>>, stop_rx: Receiver<()>) -> anyhow::Result<(
 fn build_stream_with_sample_type<T>(
     device: &cpal::Device,
     config: StreamConfig,
-    tx: mpsc::Sender<Vec<f32>>,
+    tx: mpsc::Sender<Vec<i16>>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample,
-    f32: FromSample<T>,
+    i16: FromSample<T>,
 {
     // build a stream with the given sample type- what it says on the tin really
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            let chunk = data.iter().map(|&s| f32::from_sample(s)).collect();
+            let chunk = data.iter().map(|&s| i16::from_sample(s)).collect();
             let _ = tx.send(chunk);
         },
         |err| eprintln!("stream error: {err}"),
