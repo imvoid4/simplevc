@@ -1,0 +1,103 @@
+// mic.rs
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+pub struct Recorder {
+    stop_tx: Sender<()>,
+    thread: JoinHandle<anyhow::Result<()>>,
+}
+
+impl Recorder {
+    pub fn start(frame_tx: Sender<Vec<f32>>) -> Self {
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let thread = thread::spawn(move || record(frame_tx, stop_rx));
+        Self { stop_tx, thread }
+    }
+
+    pub fn stop(self) -> anyhow::Result<()> {
+        let _ = self.stop_tx.send(());
+        self.thread
+            .join()
+            .map_err(|_| anyhow::anyhow!("recorder thread panicked"))?
+    }
+}
+
+fn record(frame_tx: Sender<Vec<f32>>, stop_rx: Receiver<()>) -> anyhow::Result<()> {
+    // create an input device
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| anyhow::anyhow!("no input device"))?;
+    let supported = device.default_input_config()?;
+    println!("{supported:?}");
+
+    // set up sampling
+    let format = supported.sample_format();
+    let config: StreamConfig = supported.into();
+    let (tx, rx) = mpsc::channel();
+    let channels = config.channels as usize;
+
+    // build a stream with the supported sample format
+    let stream = match format {
+        SampleFormat::F32 => build_stream_with_sample_type::<f32>(&device, config, tx)?,
+        SampleFormat::I16 => build_stream_with_sample_type::<i16>(&device, config, tx)?,
+        SampleFormat::I32 => build_stream_with_sample_type::<i32>(&device, config, tx)?,
+        other => anyhow::bail!("unsupported sample format {other}"),
+    };
+
+    // needed for recording too
+    stream.play()?;
+
+    const FRAME: usize = 960; // 20 ms at 48 kHz, mono
+    let mut pending: Vec<f32> = Vec::new();
+
+    while matches!(stop_rx.try_recv(), Err(TryRecvError::Empty)) {
+        // recieve samples from rx
+        let samples = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(samples) => samples,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => anyhow::bail!("audio stream closed"),
+        };
+
+        pending.extend(
+            samples
+                .chunks_exact(channels)
+                .map(|f| f.iter().sum::<f32>() / channels as f32),
+        );
+
+        while pending.len() >= FRAME {
+            // get pending frames and send it
+            let frame: Vec<f32> = pending.drain(..FRAME).collect();
+            if frame_tx.send(frame).is_err() {
+                return Ok(()); // nobody is listening any more
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn build_stream_with_sample_type<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    tx: mpsc::Sender<Vec<f32>>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    // build a stream with the given sample type- what it says on the tin really
+    device.build_input_stream(
+        config,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            let chunk = data.iter().map(|&s| f32::from_sample(s)).collect();
+            let _ = tx.send(chunk);
+        },
+        |err| eprintln!("stream error: {err}"),
+        None,
+    )
+}
