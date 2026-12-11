@@ -1,11 +1,12 @@
+// playback.rs
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use wtransport::{Endpoint, Identity, ServerConfig};
-
 use opus::{Channels, Decoder};
+use wtransport::Connection;
 
 type Wire = i16;
 type Queue = Arc<Mutex<VecDeque<Wire>>>;
@@ -46,10 +47,10 @@ where
     Ok(stream)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+pub async fn play_recieved(conn: &Connection) -> anyhow::Result<()> {
     let queue: Queue = Arc::default();
 
+    // create playback device
     let device = cpal::default_host()
         .default_output_device()
         .ok_or_else(|| anyhow::anyhow!("no output device"))?;
@@ -57,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
     println!("output: {supported:?}");
     let config = supported.config();
 
+    // build the stream based on what is the supported sample format
     let stream = match supported.sample_format() {
         SampleFormat::F32 => build_output::<f32>(&device, &config, queue.clone())?,
         SampleFormat::I16 => build_output::<i16>(&device, &config, queue.clone())?,
@@ -65,20 +67,11 @@ async fn main() -> anyhow::Result<()> {
     };
     stream.play()?;
 
-    let server_config = ServerConfig::builder()
-        .with_bind_default(4433)
-        .with_identity(Identity::self_signed(["localhost"])?)
-        .build();
-    let server = Endpoint::server(server_config)?;
-    println!("listening on 4433");
-
-    let conn = server.accept().await.await?.accept().await?;
-    println!("connected");
-
     let mut dec = Decoder::new(48000, Channels::Mono)?;
     let mut pcm = [0i16; 5760]; // largest possible frame
 
     loop {
+        // recieve, decode and queue audio packets
         let dgram = conn.receive_datagram().await?;
         let n = dec.decode(&dgram.payload(), &mut pcm, false)?;
         let mut q = queue.lock().unwrap();

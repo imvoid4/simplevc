@@ -7,6 +7,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use opus::Encoder;
+
+use wtransport::Connection;
+
 pub struct Recorder {
     stop_tx: Sender<()>,
     thread: JoinHandle<anyhow::Result<()>>,
@@ -99,4 +103,24 @@ where
         |err| eprintln!("stream error: {err}"),
         None,
     )
+}
+
+pub fn send_audio(
+    conn: &Connection,
+    rx: &mpsc::Receiver<Vec<i16>>,
+    enc: &mut Encoder,
+    out: &mut [u8; 1000],
+) -> Result<(), anyhow::Error> {
+    let mut pending: Vec<i16> = Vec::new();
+
+    for frame in rx.iter() {
+        pending.extend(frame);
+        while pending.len() >= 960 {
+            let n = enc.encode(&pending[..960], out)?;
+            conn.send_datagram(&out[..n])?;
+            pending.drain(..960);
+        }
+    }
+
+    Ok(())
 }
