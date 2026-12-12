@@ -1,6 +1,8 @@
+mod e2ee;
 mod mic;
 mod playback;
 
+use e2ee::E2EE;
 use mic::{Recorder, send_audio};
 use opus::{Application, Channels, Encoder};
 use wtransport::{ClientConfig, Endpoint};
@@ -37,7 +39,10 @@ async fn main() -> Result<(), anyhow::Error> {
     let recorder = Recorder::start(frame_tx);
 
     let mut enc = Encoder::new(48000, Channels::Mono, Application::Voip)?;
-    let mut out = [0u8; 1000];
+    let mut out = [0u8; 1030]; // 1000 audio bytes + 12 nonce + 16 tag + 2 left over because I am
+    // too lazy to change back to 1028 and I can't add
+
+    let e2ee = E2EE::new();
 
     let conn_cloned = conn.clone();
     tokio::spawn(async move {
@@ -47,7 +52,7 @@ async fn main() -> Result<(), anyhow::Error> {
     });
 
     loop {
-        send_audio(&conn, &frame_rx, &mut enc, &mut out)?;
+        send_audio(&conn, &frame_rx, &mut enc, &mut out, &e2ee)?;
     }
 
     #[allow(unreachable_code)]

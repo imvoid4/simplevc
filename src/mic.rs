@@ -11,6 +11,8 @@ use opus::Encoder;
 
 use wtransport::Connection;
 
+use crate::e2ee::E2EE;
+
 pub struct Recorder {
     stop_tx: Sender<()>,
     thread: JoinHandle<anyhow::Result<()>>,
@@ -109,7 +111,8 @@ pub fn send_audio(
     conn: &Connection,
     rx: &mpsc::Receiver<Vec<i16>>,
     enc: &mut Encoder,
-    out: &mut [u8; 1000],
+    out: &mut [u8; 1030],
+    e2ee: &E2EE,
 ) -> Result<(), anyhow::Error> {
     let mut pending: Vec<i16> = Vec::new();
 
@@ -117,7 +120,8 @@ pub fn send_audio(
         pending.extend(frame);
         while pending.len() >= 960 {
             let n = enc.encode(&pending[..960], out)?;
-            conn.send_datagram(&out[..n])?;
+            let encrypted = e2ee.encrypt(&out[..n])?;
+            conn.send_datagram(encrypted)?;
             pending.drain(..960);
         }
     }
