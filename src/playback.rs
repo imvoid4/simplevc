@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chacha20poly1305::Nonce;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -10,11 +11,12 @@ use opus::{Channels, Decoder};
 use wtransport::Connection;
 
 use crate::e2ee::E2EE;
+use crate::jitterbuffer::{JitterBuffer, Pop};
 
 type Wire = i16;
 type Queue = Arc<Mutex<VecDeque<Wire>>>;
 
-const PREBUFFER: usize = 2800;
+const PREBUFFER: usize = 960;
 const MAX_QUEUE: usize = 9600;
 
 fn build_output<T>(
@@ -113,6 +115,7 @@ pub enum PlaybackCommand {
 pub async fn play_recieved(
     conn: &Connection,
     e2ee: &E2EE,
+    jbuf: &mut JitterBuffer,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<PlaybackCommand>,
 ) -> anyhow::Result<()> {
     let queue: Queue = Arc::default();
@@ -120,6 +123,8 @@ pub async fn play_recieved(
 
     let mut dec = Decoder::new(48000, Channels::Mono)?;
     let mut pcm = [0i16; 5760]; // largest possible frame
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -137,7 +142,7 @@ pub async fn play_recieved(
             dgram = conn.receive_datagram() => {
                 let dgram = dgram?;
                 let bytes = dgram.payload();
-                if bytes.len() < 12 { continue; }
+                if bytes.len() < 12 + 8 { continue; }
 
                 let nonce_bytes: [u8; 12] = bytes[..12].try_into()?;
                 let nonce = Nonce::from(nonce_bytes);
@@ -146,15 +151,36 @@ pub async fn play_recieved(
                     Ok(v) => v,
                     Err(e) => { eprintln!("decrypt failed: {e:#}"); continue; }
                 };
+                if decrypted.len() < 8 { continue; }
 
-                let n = match dec.decode(&decrypted, &mut pcm, false) {
+                let (seq_bytes, opus) = decrypted.split_at(8);
+                let seq = u64::from_be_bytes(seq_bytes.try_into()?);
+                let n = match dec.decode(opus, &mut pcm, false) {
                     Ok(n) => n,
                     Err(e) => { eprintln!("decode failed: {e}"); continue; }
                 };
-                let mut q = queue.lock().unwrap();
-                q.extend(&pcm[..n]);
-                let excess = q.len().saturating_sub(MAX_QUEUE);
-                q.drain(..excess);
+                jbuf.push(seq, pcm[..n].to_vec());
+            }
+            _ = tick.tick() => {
+                match jbuf.pop() {
+                    Pop::NotReady => {}
+                    Pop::Frame(frame) => {
+                        let mut q = queue.lock().unwrap();
+                        q.extend(frame);
+                        let excess = q.len().saturating_sub(MAX_QUEUE);
+                        q.drain(..excess);
+                    }
+                    Pop::Missing => {
+                        let n = match dec.decode(&[], &mut pcm, false) {
+                            Ok(n) => n,
+                            Err(e) => { eprintln!("plc decode failed: {e}"); continue; }
+                        };
+                        let mut q = queue.lock().unwrap();
+                        q.extend(&pcm[..n]);
+                        let excess = q.len().saturating_sub(MAX_QUEUE);
+                        q.drain(..excess);
+                    }
+                }
             }
         }
     }

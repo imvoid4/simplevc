@@ -1,8 +1,10 @@
 mod e2ee;
+mod jitterbuffer;
 mod mic;
 mod playback;
 
 use e2ee::E2EE;
+use jitterbuffer::JitterBuffer;
 use mic::{Recorder, send_audio};
 use opus::{Application, Channels, Encoder};
 use wtransport::{ClientConfig, Endpoint};
@@ -61,16 +63,21 @@ async fn main() -> Result<(), anyhow::Error> {
 
     println!("Joined room.");
 
+    let mut seq = 0;
+
     let suppress_noise = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (frame_tx, frame_rx) = std::sync::mpsc::channel();
     let recorder = Recorder::start(frame_tx, None);
+    let mut jbuf = JitterBuffer::new(4);
 
     let (playback_cmd_tx, playback_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let conn_cloned = conn.clone();
     let room_code_cloned = room_code.clone();
     tokio::spawn(async move {
         let e2ee = E2EE::new(room_code_cloned);
-        if let Err(e) = playback::play_recieved(&conn_cloned, &e2ee, playback_cmd_rx).await {
+        if let Err(e) =
+            playback::play_recieved(&conn_cloned, &e2ee, &mut jbuf, playback_cmd_rx).await
+        {
             eprintln!("playback error: {e:#}");
         }
     });
@@ -90,6 +97,7 @@ async fn main() -> Result<(), anyhow::Error> {
             &e2ee_send,
             suppress_noise_send,
             &mut *denoise,
+            &mut seq,
         )
     });
 

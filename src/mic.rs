@@ -198,6 +198,7 @@ pub fn send_audio(
     e2ee: &E2EE,
     suppress_noise: std::sync::Arc<std::sync::atomic::AtomicBool>,
     denoise: &mut nnnoiseless::DenoiseState<'_>,
+    seq: &mut u64,
 ) -> Result<(), anyhow::Error> {
     let mut pending: Vec<i16> = Vec::new();
     let mut denoise_buf = [0.0f32; 480];
@@ -227,9 +228,15 @@ pub fn send_audio(
                 *s = (*s as f32 * GAIN).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
             }
 
+            let mut payload = seq.to_be_bytes().to_vec();
             let n = enc.encode(&chunk, out)?;
-            let encrypted = e2ee.encrypt(&out[0..n])?;
+
+            payload.extend_from_slice(&out[..n]);
+
+            let encrypted = e2ee.encrypt(payload)?;
             conn.send_datagram(encrypted)?;
+
+            *seq += 1;
         }
     }
 
