@@ -8,8 +8,13 @@ pub struct E2EE {
 }
 
 impl E2EE {
-    pub fn new() -> Self {
-        let key = Key::<ChaCha20Poly1305>::generate();
+    pub fn new(key: impl AsRef<[u8]>) -> Self {
+        let key_bytes: [u8; 32] = key
+            .as_ref()
+            .try_into()
+            .expect("Key must be exactly 32 bytes");
+
+        let key = Key::<ChaCha20Poly1305>::from(key_bytes);
 
         Self {
             cipher: ChaCha20Poly1305::new(&key),
@@ -19,7 +24,11 @@ impl E2EE {
     pub fn encrypt(&self, plaintext: impl AsRef<[u8]>) -> Result<Vec<u8>, anyhow::Error> {
         let nonce = Nonce::generate();
         let ciphertext = self.cipher.encrypt(&nonce, plaintext.as_ref())?;
-        Ok(ciphertext)
+
+        let mut output = nonce.to_vec();
+        output.extend_from_slice(&ciphertext);
+
+        Ok(output)
     }
 
     pub fn decrypt(

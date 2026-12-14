@@ -119,8 +119,8 @@ pub fn send_audio(
     for frame in rx.iter() {
         pending.extend(frame);
         while pending.len() >= 960 {
-            let n = enc.encode(&pending[..960], out)?;
-            let encrypted = e2ee.encrypt(&out[..n])?;
+            let n = enc.encode(&pending[0..960], out)?;
+            let encrypted = e2ee.encrypt(&out[0..n])?;
             conn.send_datagram(encrypted)?;
             pending.drain(..960);
         }

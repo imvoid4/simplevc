@@ -22,7 +22,7 @@ async fn main() -> anyhow::Result<()> {
     type ArcOfAMutex<T> = Arc<tokio::sync::Mutex<T>>;
     type Room = Vec<Arc<Connection>>;
 
-    let rooms: ArcOfAMutex<HashMap<String, Room>> =
+    let rooms: ArcOfAMutex<HashMap<Vec<u8>, Room>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
 
     println!("Starting mainloop...");
@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("No request recieved");
                 return Ok(());
             };
-            let room_code = String::from(std::str::from_utf8(&buffer[..bytes_read])?);
+            let room_code = buffer[..bytes_read].to_vec();
 
             rooms
                 .lock()

@@ -3,10 +3,13 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use chacha20poly1305::Nonce;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use opus::{Channels, Decoder};
 use wtransport::Connection;
+
+use crate::e2ee::E2EE;
 
 type Wire = i16;
 type Queue = Arc<Mutex<VecDeque<Wire>>>;
@@ -47,7 +50,7 @@ where
     Ok(stream)
 }
 
-pub async fn play_recieved(conn: &Connection) -> anyhow::Result<()> {
+pub async fn play_recieved(conn: &Connection, e2ee: &E2EE) -> anyhow::Result<()> {
     let queue: Queue = Arc::default();
 
     // create playback device
@@ -73,7 +76,14 @@ pub async fn play_recieved(conn: &Connection) -> anyhow::Result<()> {
     loop {
         // recieve, decode and queue audio packets
         let dgram = conn.receive_datagram().await?;
-        let n = dec.decode(&dgram.payload(), &mut pcm, false)?;
+        let bytes = dgram.payload();
+
+        let nonce_bytes: [u8; 12] = bytes[..12].try_into()?;
+        let nonce = Nonce::from(nonce_bytes);
+
+        let decrypted = e2ee.decrypt(&bytes[12..].as_ref(), &nonce)?;
+
+        let n = dec.decode(&decrypted, &mut pcm, false)?;
         let mut q = queue.lock().unwrap();
         q.extend(&pcm[..n]);
         let excess = q.len().saturating_sub(MAX_QUEUE);
