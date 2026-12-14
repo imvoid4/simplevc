@@ -25,7 +25,7 @@ async fn main() -> anyhow::Result<()> {
     let rooms: ArcOfAMutex<HashMap<Vec<u8>, Room>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
 
-    println!("Starting mainloop...");
+    println!("Started server");
 
     loop {
         let incoming = server.accept().await;
@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
             let conn = Arc::new(req.accept().await?);
             let mut tcp = conn.accept_bi().await?;
 
-            println!("Created TCP connection.");
+            println!("Created TCP connection: {}", conn.remote_address());
 
             // create buffer and get room join message
             let mut buffer = vec![0; 65536].into_boxed_slice();
@@ -75,6 +75,8 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
+
+            println!("Client disconnected: {}", conn.remote_address());
 
             rooms
                 .lock()

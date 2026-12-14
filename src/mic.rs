@@ -188,6 +188,8 @@ where
     )
 }
 
+const GAIN: f32 = 2.5;
+
 pub fn send_audio(
     conn: &Connection,
     rx: &mpsc::Receiver<Vec<i16>>,
@@ -219,6 +221,10 @@ pub fn send_audio(
                         chunk[half * 480 + j] = vv as i16;
                     }
                 }
+            }
+
+            for s in chunk.iter_mut() {
+                *s = (*s as f32 * GAIN).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
             }
 
             let n = enc.encode(&chunk, out)?;
