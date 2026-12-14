@@ -1,6 +1,6 @@
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
-    aead::{Aead, AeadCore, Generate, Key, KeyInit},
+    aead::{Aead, Generate, Key, KeyInit},
 };
 
 pub struct E2EE {

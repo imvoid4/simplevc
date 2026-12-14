@@ -50,43 +50,112 @@ where
     Ok(stream)
 }
 
-pub async fn play_recieved(conn: &Connection, e2ee: &E2EE) -> anyhow::Result<()> {
-    let queue: Queue = Arc::default();
+pub fn list_output_devices() -> anyhow::Result<Vec<String>> {
+    let host = cpal::default_host();
+    let mut out = Vec::new();
+    for d in host.output_devices()? {
+        let name = d
+            .description()
+            .map(|x| x.name().to_string())
+            .unwrap_or_else(|_| {
+                d.id()
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|_| "<unknown>".to_string())
+            });
+        out.push(name);
+    }
+    Ok(out)
+}
 
-    // create playback device
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or_else(|| anyhow::anyhow!("no output device"))?;
+fn open_output_stream(device_name: Option<&str>, queue: Queue) -> anyhow::Result<cpal::Stream> {
+    let host = cpal::default_host();
+    let device = match device_name {
+        Some(name) => {
+            let mut found = None;
+            for d in host.output_devices()? {
+                let n = d
+                    .description()
+                    .map(|x| x.name().to_string())
+                    .unwrap_or_else(|_| d.id().map(|id| id.to_string()).unwrap_or_default());
+                if n == name {
+                    found = Some(d);
+                    break;
+                }
+            }
+            found.ok_or_else(|| anyhow::anyhow!("output device not found: {name}"))?
+        }
+        None => host
+            .default_output_device()
+            .ok_or_else(|| anyhow::anyhow!("no output device"))?,
+    };
     let supported = device.default_output_config()?;
-    println!("output: {supported:?}");
+    //let name = device
+    //    .description()
+    //    .map(|d| d.name().to_string())
+    //    .unwrap_or_else(|_| "<unknown>".to_string());
+    //println!("output: {name} ({supported:?})");
     let config = supported.config();
 
-    // build the stream based on what is the supported sample format
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => build_output::<f32>(&device, &config, queue.clone())?,
-        SampleFormat::I16 => build_output::<i16>(&device, &config, queue.clone())?,
-        SampleFormat::I32 => build_output::<i32>(&device, &config, queue.clone())?,
+        SampleFormat::F32 => build_output::<f32>(&device, &config, queue)?,
+        SampleFormat::I16 => build_output::<i16>(&device, &config, queue)?,
+        SampleFormat::I32 => build_output::<i32>(&device, &config, queue)?,
         other => anyhow::bail!("unsupported format: {other}"),
     };
     stream.play()?;
+    Ok(stream)
+}
+
+pub enum PlaybackCommand {
+    SetDevice(Option<String>),
+}
+
+pub async fn play_recieved(
+    conn: &Connection,
+    e2ee: &E2EE,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<PlaybackCommand>,
+) -> anyhow::Result<()> {
+    let queue: Queue = Arc::default();
+    let mut _stream = open_output_stream(None, queue.clone())?;
 
     let mut dec = Decoder::new(48000, Channels::Mono)?;
     let mut pcm = [0i16; 5760]; // largest possible frame
 
     loop {
-        // recieve, decode and queue audio packets
-        let dgram = conn.receive_datagram().await?;
-        let bytes = dgram.payload();
+        tokio::select! {
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(PlaybackCommand::SetDevice(name)) => {
+                        match open_output_stream(name.as_deref(), queue.clone()) {
+                            Ok(s) => { _stream = s; }
+                            Err(e) => eprintln!("failed to switch output device: {e:#}"),
+                        }
+                    }
+                    None => return Ok(()),
+                }
+            }
+            dgram = conn.receive_datagram() => {
+                let dgram = dgram?;
+                let bytes = dgram.payload();
+                if bytes.len() < 12 { continue; }
 
-        let nonce_bytes: [u8; 12] = bytes[..12].try_into()?;
-        let nonce = Nonce::from(nonce_bytes);
+                let nonce_bytes: [u8; 12] = bytes[..12].try_into()?;
+                let nonce = Nonce::from(nonce_bytes);
 
-        let decrypted = e2ee.decrypt(&bytes[12..].as_ref(), &nonce)?;
+                let decrypted = match e2ee.decrypt(&bytes[12..].as_ref(), &nonce) {
+                    Ok(v) => v,
+                    Err(e) => { eprintln!("decrypt failed: {e:#}"); continue; }
+                };
 
-        let n = dec.decode(&decrypted, &mut pcm, false)?;
-        let mut q = queue.lock().unwrap();
-        q.extend(&pcm[..n]);
-        let excess = q.len().saturating_sub(MAX_QUEUE);
-        q.drain(..excess);
+                let n = match dec.decode(&decrypted, &mut pcm, false) {
+                    Ok(n) => n,
+                    Err(e) => { eprintln!("decode failed: {e}"); continue; }
+                };
+                let mut q = queue.lock().unwrap();
+                q.extend(&pcm[..n]);
+                let excess = q.len().saturating_sub(MAX_QUEUE);
+                q.drain(..excess);
+            }
+        }
     }
 }
